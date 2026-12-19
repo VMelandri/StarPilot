@@ -9,6 +9,7 @@ from openpilot.starpilot.model_geometry import normalized_origin
 
 MIN_SPEED = 25 * 0.44704
 APPROACH_DECEL = 0.3
+ACTIVE_ON_DELTA = 0.5
 TARGET_UP_RATE = 3.0
 TARGET_DOWN_RATE = 2.5
 FILTER_RC = 0.4
@@ -60,10 +61,14 @@ class Envelope:
   binding_distance_m: float
 
 
-def evaluate(profile: CurveProfile, comfort: LearnedCurve, cruise_mps: float, *, weather_reduction: float = 0.0) -> Envelope:
+def evaluate(profile: CurveProfile, comfort: LearnedCurve, cruise_mps: float, *, weather_reduction: float = 0.0,
+             anticipation_s: int = 0, ego_mps: float = 0.0) -> Envelope:
   """Approach envelope only. The caller must qualify freshness and ownership."""
   if not finite_number(cruise_mps) or cruise_mps <= 0 or not finite_number(weather_reduction) or not 0 <= weather_reduction <= 1:
     raise ValueError("invalid cruise or weather input")
+  if (type(anticipation_s) is not int or not 0 <= anticipation_s <= 3 or not finite_number(ego_mps) or ego_mps < 0):
+    raise ValueError("invalid curve approach input")
+  advance_m = ego_mps * anticipation_s
   result = Envelope(float(cruise_mps), 0.0)
   for curvature, distance in zip(profile.curvatures, profile.distances, strict=True):
     magnitude = abs(curvature)
@@ -73,7 +78,16 @@ def evaluate(profile: CurveProfile, comfort: LearnedCurve, cruise_mps: float, *,
     denominator = max(magnitude, 1e-4)
     lateral = comfort.comfort(magnitude) * (1 - weather_reduction)
     apex_speed = min(max(math.sqrt(lateral / denominator), MIN_SPEED), math.sqrt(MAX_LATERAL_ACCEL / denominator))
-    allowed = math.sqrt(apex_speed**2 + (2 * APPROACH_DECEL) * distance)
+    remaining = distance
+    if advance_m > 0 and apex_speed < cruise_mps - ACTIVE_ON_DELTA:
+      # Solve the original envelope for the distance at which the cap engages.
+      # Shift its onset, then stretch the approach back to the same apex at zero.
+      onset_m = ((cruise_mps - ACTIVE_ON_DELTA)**2 - apex_speed**2) / (2 * APPROACH_DECEL)
+      if distance >= onset_m + advance_m:
+        remaining = distance - advance_m
+      else:
+        remaining = distance * onset_m / (onset_m + advance_m)
+    allowed = math.sqrt(apex_speed**2 + (2 * APPROACH_DECEL) * remaining)
     if allowed < result.speed_mps:
       result = Envelope(allowed, float(distance))
   return result

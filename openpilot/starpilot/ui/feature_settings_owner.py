@@ -129,7 +129,9 @@ TORQUE_NUMBERS = LEGACY_KEYS
 LANE_LIVE_KEYS = frozenset(("LaneCentering", "LaneCenteringPauseOnSignal", "LaneCenterOffset",
                             "LaneCenteringE2EAuthority", "LaneCenteringStrength"))
 CURVE_KEYS = frozenset((CURVE_MASTER_KEY, CURVE_NO_LEAD_KEY))
-CURVE_PAGE_KEYS = CURVE_KEYS | {"ShowCSCStatus", GENTLE_KEY}
+CURVE_SLIDERS = {"CurveSensitivityLevel": "CurveSensitivityEnabled", "CurveAnticipationSeconds": "CurveAnticipationEnabled"}
+CURVE_PAGE_KEYS = CURVE_KEYS | {"ShowCSCStatus", GENTLE_KEY, *CURVE_SLIDERS, *CURVE_SLIDERS.values()}
+INTEGER_SETTINGS = {"ForceStopDistanceOffset", *CURVE_SLIDERS}
 
 
 class FeatureSettingsOwner:
@@ -1001,6 +1003,13 @@ class FeatureSettingsOwner:
                                  "Invalid saved learning" if not learning.valid else
                                  "Pauses curve speed adjustments while following a lead vehicle" if allowed else
                                  "Unavailable with the current vehicle or feature settings"))
+      for key, title, label in (("CurveSensitivityLevel", "Adjust turn sensitivity", "Turn sensitivity"),
+                                ("CurveAnticipationSeconds", "Anticipate turn slow down", "Slowdown lead time")):
+        toggle = CURVE_SLIDERS[key]
+        switch = self._bool_row(toggle, title, allowed)
+        rows.append(switch)
+        if switch.value == "On":
+          rows.append(self._number_row(key, label, allowed))
       rows.append(self._bool_row(GENTLE_KEY, "Gentle Curve Slowdown", allowed,
                                  reason="Gently slows for curves in End to End when Curve Speed Controller has no speed target"))
       rows.append(self._bool_row("ShowCSCStatus", "Show Curve status", allowed,
@@ -1760,9 +1769,11 @@ class FeatureSettingsOwner:
           number /= 100
         if not valid or not math.isfinite(float(current)) or not low <= float(current) <= high or not math.isfinite(number) or not low <= number <= high:
           return False
-        if key == "ForceStopDistanceOffset" and not number.is_integer():
+        if key in CURVE_SLIDERS and self._raw(CURVE_SLIDERS[key]) != b"1":
           return False
-        encoded = str(int(number)) if key == "ForceStopDistanceOffset" else str(round(number, 4))
+        if key in INTEGER_SETTINGS and not number.is_integer():
+          return False
+        encoded = str(int(number)) if key in INTEGER_SETTINGS else str(round(number, 4))
       else:
         if request.value not in self._source_choices(key=key):
           return False
@@ -1858,7 +1869,7 @@ class FeatureSettingsOwner:
           return result.committed and result.verified
         self.params.put(source_key, encoded, block=True)
       elif source_key in FLOAT_SPECS:
-        self.params.put(source_key, int(encoded) if source_key == "ForceStopDistanceOffset" else float(encoded), block=True)
+        self.params.put(source_key, int(encoded) if source_key in INTEGER_SETTINGS else float(encoded), block=True)
       elif source_key == PERSONALITY_PROFILES_PARAM:
         return self._save_profile_document(request, str(encoded).encode(), request.expected, profile_master_source,
                                            require_capability=key.startswith("profile:traffic:"),

@@ -31,6 +31,21 @@ class TestCurvePreferences(unittest.TestCase):
     self.assertFalse(owner.completed.empty(), 'background persistence did not complete')
     owner.persist(host, SimpleNamespace(dirty_revision=None), now_ns)
 
+  def test_approach_choices_are_independent_and_bounded(self):
+    owner, host = self.host()
+    self.params.put("CurveSensitivityLevel", 5, block=True)
+    self.params.put("CurveAnticipationSeconds", 3, block=True)
+    for second, (sensitivity, anticipation) in enumerate(((0, 0), (5, 0), (0, 3), (5, 3)), 1):
+      self.params.put_bool("CurveSensitivityEnabled", bool(sensitivity), block=True)
+      self.params.put_bool("CurveAnticipationEnabled", bool(anticipation), block=True)
+      owner.refresh(host, second * 1_000_000_000)
+      self.assertEqual((host.runtime.sensitivity, host.runtime.anticipation_s), (sensitivity, anticipation))
+      self.assertFalse(host.runtime.enabled)
+    Path(self.params.get_param_path("CurveSensitivityLevel")).write_bytes(b"6")
+    Path(self.params.get_param_path("CurveAnticipationSeconds")).write_bytes(b"1.5")
+    owner.refresh(host, 5_000_000_000)
+    self.assertEqual((host.runtime.sensitivity, host.runtime.anticipation_s), (0, 0))
+
   def test_defaults_flags_and_unreadable_choice(self):
     owner, host = self.host()
     owner.refresh(host, 1_000_000_000)

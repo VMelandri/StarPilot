@@ -2,7 +2,8 @@ import math
 from types import SimpleNamespace
 import unittest
 from openpilot.starpilot.curve_speed.learning import LearnedCurve
-from openpilot.starpilot.curve_speed.target import CurveProfile, Envelope, TargetFilter, evaluate
+from openpilot.starpilot.curve_speed.runtime import Frame, Runtime
+from openpilot.starpilot.curve_speed.target import FILTER_RC, CurveProfile, Envelope, TargetFilter, evaluate
 
 
 class TestTarget(unittest.TestCase):
@@ -20,6 +21,66 @@ class TestTarget(unittest.TestCase):
     self.assertAlmostEqual(corrected.speed_mps, expected)
     assert evaluate(profile, curve, 35.0, weather_reduction=0.3).speed_mps < corrected.speed_mps
     assert evaluate(CurveProfile((-0.004,), (30.0,), 100), curve, 35.0) == corrected
+
+  def test_anticipation_stretches_approach_to_same_apex(self):
+    curve = LearnedCurve()
+
+    def approach(distance, seconds):
+      return evaluate(CurveProfile((0.0039,), (distance,), 100), curve, 23, anticipation_s=seconds, ego_mps=23)
+
+    apex = approach(0, 0).speed_mps
+    onset = (22.5**2 - apex**2) / 0.6
+    for seconds in (1, 2, 3):
+      start = onset + seconds * 23
+      self.assertEqual(approach(0, seconds).speed_mps, apex)
+      self.assertAlmostEqual(approach(start, seconds).speed_mps, 22.5)
+      halfway = approach(start / 2, seconds)
+      self.assertEqual(halfway.binding_distance_m, start / 2)
+      self.assertAlmostEqual(halfway.speed_mps, approach(onset / 2, 0).speed_mps)
+      self.assertGreater(halfway.speed_mps, apex)
+      self.assertLess(halfway.speed_mps, approach(start / 2, 0).speed_mps)
+    for invalid in (dict(anticipation_s=4), dict(anticipation_s=1.5), dict(ego_mps=math.nan)):
+      with self.assertRaises(ValueError):
+        evaluate(CurveProfile((0.01,), (150,), 100), curve, 30, **invalid)
+
+  def test_constant_speed_approach_advances_filtered_ceiling(self):
+    def onset(sensitivity, seconds, enabled=True):
+      runtime = Runtime(enabled=enabled)
+      runtime.sensitivity = sensitivity
+      runtime.anticipation_s = seconds
+      for i in range(160):
+        now = 10_000_000_000 + i * 50_000_000
+        profile = CurveProfile((0.0039,), (200 - 23 * i * 0.05,), now)
+        frame = Frame(now, now, True, profile, system_longitudinal=True, long_active=True, enabled=True,
+                      force_decel=False, cruise_mps=23, ego_mps=23, measured_curvature=0, tracking_lead=False,
+                      blinker=False, gas_pressed=False, brake_pressed=False)
+        if runtime.step(frame).ceiling_mps is not None:
+          return i
+      return None
+
+    baseline = onset(0, 0)
+    self.assertIsNotNone(baseline)
+    for seconds in (1, 2, 3):
+      # Filtering delays the shallower ramp. Check within one filter time constant.
+      advance = (baseline - onset(0, seconds)) * 0.05
+      self.assertAlmostEqual(advance, seconds, delta=FILTER_RC)
+    starts = [onset(level, 0) for level in range(6)]
+    self.assertTrue(all(a > b for a, b in zip(starts, starts[1:], strict=False)))
+    self.assertIsNone(onset(5, 3, enabled=False))
+
+  def test_sensitivity_changes_activation_only(self):
+    now = 10_000_000_000
+    for curvature, distance in ((0.0039, 60), (0.008, 100), (0.008, 0), (0, 100)):
+      profile = CurveProfile((curvature,), (distance,), now)
+      frame = Frame(now, now, True, profile, True, True, True, False, 23, 23, 0, False, False, False, False)
+      baseline = Runtime(enabled=True).step(frame)
+      for level in range(1, 6):
+        runtime = Runtime(enabled=True)
+        runtime.sensitivity = level
+        result = runtime.step(frame)
+        self.assertEqual(result.candidate_mps, baseline.candidate_mps)
+        if not curvature or not distance:
+          self.assertEqual(result.ceiling_mps, baseline.ceiling_mps)
 
   def test_invalid_profile_rejected_before_arithmetic(self):
     for curvatures, distances in [

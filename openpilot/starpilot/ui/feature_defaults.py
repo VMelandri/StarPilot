@@ -40,10 +40,13 @@ BOOL_DEFAULTS = {
   "DisengageOnAccelerator": False,
   AGGRESSIVE_COOLING_KEY: False,
   CURVE_MASTER_KEY: False, CURVE_NO_LEAD_KEY: False, GENTLE_KEY: True,
+  "CurveSensitivityEnabled": False, "CurveAnticipationEnabled": False,
   "ShowCSCStatus": False,
   "ForceAutoTuneOff": False, "AlwaysOnLateral": True, "NostalgiaMode": False,
 }
 FLOAT_SPECS = {
+  "CurveSensitivityLevel": (1, 5, 1, ""),
+  "CurveAnticipationSeconds": (1, 3, 1, "s"),
   **dict.fromkeys((*BOOST_STRENGTH_KEYS.values(), BOOST_KEYS["traffic"]), (0.0, MAX_BOOST_PERCENT, 5.0, "%")),
   SURPLUS_KEY: (0, MAX_SURPLUS_MPH, 1, "mph"),
   "ForceStopDistanceOffset": (-20, 20, 1, "ft"),

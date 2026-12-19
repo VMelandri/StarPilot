@@ -792,6 +792,26 @@ class SettingsGatewayTest(SettingsGatewayFixture):
     self.assertTrue(self.gateway.confirm(intent["intent"], self.session, self.generation))
     self.assertEqual(decode_preferences(source.read_bytes()).mode.value, "stock")
 
+  def test_curve_approach_sliders_follow_switches_and_save_integer_steps(self):
+    def select(key, value):
+      page = self.page("curve")
+      index = next(i for i, row in enumerate(page["rows"]) if row["id"] == key)
+      intent = self.gateway.preview(page["view"], index, 0, self.session, self.generation, value=value)
+      self.assertTrue(self.gateway.confirm(intent["intent"], self.session, self.generation))
+
+    for toggle, key, maximum in (("CurveSensitivityEnabled", "CurveSensitivityLevel", 5),
+                                 ("CurveAnticipationEnabled", "CurveAnticipationSeconds", 3)):
+      self.assertFalse(any(row["id"] == key for row in self.page("curve")["rows"]))
+      select(toggle, "On")
+      slider = next(row for row in self.page("curve")["rows"] if row["id"] == key)
+      self.assertEqual((slider["minimum"], slider["maximum"], slider["step"]), (1, maximum, 1))
+      with self.assertRaises(SettingsChanged):
+        select(key, 1.5)
+      select(key, maximum)
+      select(toggle, "Off")
+      self.assertEqual(self.params.get(key), maximum)
+      self.assertFalse(any(row["id"] == key for row in self.page("curve")["rows"]))
+
   def test_gentle_curve_defaults_on_independently_of_the_learned_controller(self):
     page = self.page("curve")
     index = next(i for i, row in enumerate(page["rows"]) if row["label"] == "Gentle Curve Slowdown")

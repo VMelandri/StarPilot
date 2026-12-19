@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from openpilot.starpilot.curve_speed.learning import LearnedCurve, finite_number
-from openpilot.starpilot.curve_speed.target import CurveProfile, TargetFilter, evaluate, MAX_STEP_SECONDS
+from openpilot.starpilot.curve_speed.target import ACTIVE_ON_DELTA, CurveProfile, TargetFilter, evaluate, MAX_STEP_SECONDS
 
 MODEL_MAX_AGE_NS = 150_000_000
 INPUT_MAX_AGE_NS = 150_000_000
@@ -16,7 +16,6 @@ GLOW_RELEASE_NS = 3_000_000_000
 GLOW_OUTBID_NS = 500_000_000
 PERSIST_INTERVAL_NS = 30_000_000_000
 CRUISING_SPEED = 5.0
-ACTIVE_ON_DELTA = 0.5
 ACTIVE_OFF_DELTA = 0.25
 IN_CURVE_ACCEL = 1.3
 NUDGE = 0.15
@@ -75,6 +74,8 @@ class Runtime:
     self.document_reason = loaded.reason
     self.enabled = enabled
     self.no_lead = no_lead
+    self.sensitivity = 0
+    self.anticipation_s = 0
     self.filter = TargetFilter()
     self.last_ns = 0
     self.last_model_ns = 0
@@ -291,7 +292,8 @@ class Runtime:
       self.was_long_active = frame.long_active
       return self._result(None, None, 0.0, 'invalid_numeric_input', False, now)
     try:
-      envelope = evaluate(frame.profile, self.curve, frame.cruise_mps)
+      envelope = evaluate(frame.profile, self.curve, frame.cruise_mps,
+                          anticipation_s=self.anticipation_s, ego_mps=frame.ego_mps)
     except (ValueError, OverflowError):
       self.filter.reset()
       self.clear_ns = 0
@@ -332,7 +334,11 @@ class Runtime:
       target = self.filter.step(envelope, ego_mps=frame.ego_mps, cruise_mps=frame.cruise_mps, dt=dt) if allowed else None
     except ValueError:
       target = None
-    ceiling = target if target is not None and target < frame.cruise_mps - ACTIVE_ON_DELTA else None
+    # Accept smaller reductions for a predicted bend without changing its target.
+    threshold = ACTIVE_ON_DELTA
+    if envelope.binding_distance_m > 0 and not in_curve and 1 <= self.sensitivity <= 5:
+      threshold -= (ACTIVE_ON_DELTA - ACTIVE_OFF_DELTA) * self.sensitivity / 5
+    ceiling = target if target is not None and target < frame.cruise_mps - threshold else None
     clear = target is not None and candidate >= frame.cruise_mps and not in_curve
     self.clear_ns = (self.clear_ns or now) if clear else 0
     # Filter lag behind a raised cruise on a clear road is not a curve. Any binding frame ends this.

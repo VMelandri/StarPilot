@@ -81,6 +81,17 @@ def read_learning(params) -> SavedLearning:
   return SavedLearning(document, loaded.valid, loaded.reason, current)
 
 
+def _approach_setting(params, toggle: str, key: str, maximum: int) -> int:
+  if read_saved(params, toggle, 8) != (b'1', True):
+    return 0
+  raw, readable = read_saved(params, key, 8)
+  if readable and raw is None:
+    return 1
+  if readable and raw and len(raw) == 1 and raw.isdigit() and 1 <= int(raw) <= maximum:
+    return int(raw)
+  return 0
+
+
 class PreferenceHost:
   """One drive owns the new document. Legacy bytes are never modified.
 
@@ -136,6 +147,8 @@ class PreferenceHost:
     valid = all(readable for _enabled, readable in choices)
     host.runtime.enabled = choices[0][0] and valid and not self.closed and not self.conflicted and self.session_fd is not None
     host.runtime.no_lead = choices[1][0] if valid else True
+    host.runtime.sensitivity = _approach_setting(self.params, 'CurveSensitivityEnabled', 'CurveSensitivityLevel', 5)
+    host.runtime.anticipation_s = _approach_setting(self.params, 'CurveAnticipationEnabled', 'CurveAnticipationSeconds', 3)
 
   def _write(self, document: dict, revision: int, expected: bytes | None) -> None:
     temporary = None
