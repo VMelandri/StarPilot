@@ -18,15 +18,12 @@
   "AutoResumeStopSigns",
   "BlindSpotMetrics",
   "CameraView",
-<<<<<<< HEAD
+  "CoastDownhills",
+  "ConvergeToSetSpeed",
   "CurveAnticipationEnabled",
   "CurveAnticipationSeconds",
   "CurveSensitivityEnabled",
   "CurveSensitivityLevel",
-=======
-  "CoastDownhills",
-  "ConvergeToSetSpeed",
->>>>>>> origin/testing
   "CurveSpeedController",
   "CurveSpeedControllerNoLead",
   "CustomCruise",
