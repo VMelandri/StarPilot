@@ -19,15 +19,30 @@ def test_all_expanded_description_keys_have_a_purpose_before_timing_or_warning()
   keys = inventory()
   assert set(DESCRIPTIONS) <= keys
   for key in keys:
-    row = FeatureRow(key, 'Test action', 'On', reason='Saved for the next drive')
+    # Recording rows have no reason when editable. Blocked rows are tested separately.
+    reason = '' if key in ('RecordAudio', 'RecordFront') else 'Saved for the next drive'
+    row = FeatureRow(key, 'Test action', 'On', reason=reason)
     text = purpose(row)
     assert text, key
     first = description(row).split('.')[0].lower()
     assert not first.startswith(('saved', 'warning', 'requires', 'applies')), key
     assert not any(word in first for word in ('next drive', 'migration', 'does not', 'restart')), key
-    assert row.reason == 'Saved for the next drive'  # Presentation does not mutate the canonical owner.
+    assert row.reason == reason  # Presentation does not mutate the canonical owner.
   for key in INITIALIZATION:
     assert INITIALIZATION[key] in description(FeatureRow(key, 'Setting', 'On'))
+
+
+def test_recording_restrictions_precede_the_purpose_without_hiding_it():
+  for key in ('RecordAudio', 'RecordFront'):
+    assert key in inventory()
+    row = FeatureRow(key, 'Recording', 'Off')
+    assert description(row) == purpose(row)
+    reasons = ['Park the vehicle to change recording settings.', 'Saved setting unavailable.']
+    if key == 'RecordFront':
+      reasons.append('Cabin camera recording is locked by device policy.')
+    for reason in reasons:
+      blocked = replace(row, available=False, reason=reason)
+      assert description(blocked) == f'{reason} {purpose(row)}'
 
 
 def test_generated_inventory_matches_actual_canonical_field_and_button_sources():
