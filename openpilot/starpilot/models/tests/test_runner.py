@@ -104,6 +104,30 @@ class TestCatalogRunner(unittest.TestCase):
     with self.assertRaises(ValueError):
       validate_artifact(changed, "v15", (8, 8))
 
+  def test_path_coefficients_match_polyfit(self):
+    from openpilot.selfdrive.modeld.constants import ModelConstants
+    from openpilot.selfdrive.modeld.fill_model_msg import fill_xyz_poly
+
+    times, degree = ModelConstants.T_IDXS, ModelConstants.POLY_PATH_DEGREE
+    rng = np.random.default_rng(7)
+    for dtype in (np.float32, np.float64):
+      xyz = rng.normal(size=(len(times), 3)).astype(dtype)
+      path = Mock()
+      fill_xyz_poly(path, degree, *xyz.T)
+      expected = np.polynomial.polynomial.polyfit(times, xyz, deg=degree)
+      np.testing.assert_array_equal([path.xCoefficients, path.yCoefficients, path.zCoefficients], expected.T)
+
+  def test_lead_selection_is_independent_per_frame_and_horizon(self):
+    raw = np.zeros((2, 2, 51), dtype=np.float32)
+    raw[:, :, 0] = [[1, 2], [3, 4]]
+    raw[:, :, 24] = [[0, 1], [1, 0]]
+    raw[:, 0, -3:] = [[1, -1, 0], [-1, 1, 0]]
+    outputs = {"lead": raw.reshape(2, -1)}
+    Parser().split_outputs(outputs)
+    # Equal scores at the last horizon select the last hypothesis.
+    np.testing.assert_array_equal(outputs["lead"][:, :, 0, 0], [[1, 2, 2], [4, 3, 4]])
+    np.testing.assert_allclose(outputs["lead_stds"][:, :, 0, 0], np.exp(np.array([[0, 1, 1], [0, 1, 0]], dtype=np.float32)))
+
   def test_both_plan_and_lead_generations_normalize_for_current_messages(self):
     for mixture in (False, True):
       raw, sections = output_fixture(mixture)
@@ -257,6 +281,11 @@ class TestCatalogRunner(unittest.TestCase):
       runner.warmup()
       np.testing.assert_array_equal(runner.prev_desire, np.zeros(8))
       np.testing.assert_array_equal(runner.npy["prev_action"], [[0, 0]])
+      raw, sections = output_fixture(mixture=True)
+      parsed = Parser().parse_outputs(CatalogModelState.slice_outputs(raw, sections))
+      parsed["lead_stds_hypotheses"].flat[-1] = np.inf
+      with patch.object(runner, "_parse", return_value=parsed), self.assertRaisesRegex(ValueError, "parsed outputs invalid"):
+        runner.run(frames, transforms, inputs)
       artifact["run_policy"].return_value = (Mock(numpy=lambda: np.array([np.nan])),)
       with self.assertRaisesRegex(ValueError, "not finite"):
         runner.run(frames, transforms, inputs)
@@ -275,6 +304,33 @@ class TestCatalogRunner(unittest.TestCase):
       np.testing.assert_array_equal(runner.npy["behavior_cond"], [[1.0]])
       runner.run(frames, transforms, {"desire_pulse": np.zeros(8, dtype=np.float32), "behavior_cond": np.array([0.5])})
       np.testing.assert_array_equal(runner.npy["behavior_cond"], [[0.5]])
+
+  def test_verified_load_fills_the_personality_inputs_its_manifest_describes(self):
+    from openpilot.starpilot.models.receipt import artifact_digest, artifact_identity
+    from openpilot.starpilot.models.tests.test_personality_inputs import DEFAULT_SMALL, ENTRY, THUBAN, write_catalog
+
+    def load(entries):
+      with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        path = root / "model.pkl"
+        path.write_bytes(b"trusted compiled artifact")
+        write_catalog(root, entries)
+        fixture = artifact_fixture()
+        fixture["metadata"]["model"]["input_shapes"]["longitudinal_personality"] = (1, 3)
+        with patch("openpilot.starpilot.models.runner.load_oob", return_value=fixture):
+          return load_verified_model(8, 8, path, "v15", False, DEFAULT_SMALL, artifact_digest(path, artifact_identity(path)), root=root)[0]
+
+    with Context(DEV="CPU:LLVM"):
+      runner = load([THUBAN])
+      self.assertEqual(runner.personality_inputs, (ENTRY,))
+      frames = {name: np.zeros(runner.frame_buf_size, dtype=np.uint8) for name in runner.vision_input_names}
+      transforms = dict.fromkeys(runner.vision_input_names, np.eye(3, dtype=np.float32))
+      inputs = {"desire_pulse": np.zeros(8, dtype=np.float32)}
+      runner.run(frames, transforms, inputs)
+      np.testing.assert_array_equal(runner.npy["longitudinal_personality"], [[0, 0, 0]])
+      runner.run(frames, transforms, inputs | {"longitudinal_personality": np.array([[0, 1, 0]])})
+      np.testing.assert_array_equal(runner.npy["longitudinal_personality"], [[0, 1, 0]])
+      self.assertEqual(load([{"id": "longitudinal"}]).personality_inputs, ())
 
   def test_verified_load_rejects_changed_bytes_before_deserialization(self):
     from openpilot.starpilot.models.receipt import artifact_digest, artifact_identity

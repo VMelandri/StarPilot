@@ -102,6 +102,10 @@ def draw_set_status(fonts, label, center, top, color, *, scale=1.0, row=None,
                  top + SET_STATUS_ROW * LARGE_SIGN_SCALE * scale if row is None else row, color, label, halo=halo)
 
 
+def limit_source_label(shown):
+  return 'HELD' if shown.held_after_rejection else SOURCE_LABELS.get(shown.source, 'SPEED')
+
+
 def speed_status(shown):
   """The only status SET shows: the driver's chosen speed winning over the limit."""
   if shown.override_text is None:
@@ -139,14 +143,15 @@ class SpeedLimitWidget:
   def close(self):
     self.shapes.close()
 
-  def render(self, state: OnroadState, *, defer_confirmation=False) -> None:
+  def render(self, state: OnroadState, *, defer_confirmation=False, paint=True) -> None:
     from openpilot.starpilot.ui.stop_sign_widget import render_stop_sign
 
-    render_stop_sign(self.fonts, state)
+    if paint:
+      render_stop_sign(self.fonts, state)
     bounds = speed_limit_bounds(self.profile, state)
     now = state.observed_ns / 1e9 if state.observed_ns else time.monotonic()
     self.pulse.update(state, now, visible=bounds is not None)
-    if bounds is None:
+    if not paint or bounds is None:
       return
     if manual_slc_confirmation(self.profile, state):
       if not defer_confirmation:
@@ -170,7 +175,7 @@ class SpeedLimitWidget:
     x, y, right, _ = bounds
     width = (right - x) / scale
     shown = resolve_unified_speed(state, confirmation=True)
-    source = SOURCE_LABELS.get(shown.source, 'SPEED')
+    source = limit_source_label(shown)
     current_status = (speed_status(resolve_unified_speed(state))
                       if state.slc_prompt_open or not set_speed_visible(state, self.profile) else None)
     white = rl.Color(242, 246, 244, 255)
@@ -330,7 +335,7 @@ class SpeedLimitWidget:
                                halo=True, shadow=False):
     bw, cx = br - bx, (bx + br) / 2
     shown = resolve_unified_speed(state, confirmation=True)
-    source = SOURCE_LABELS.get(shown.source, 'SPEED')
+    source = limit_source_label(shown)
     show_max = set_speed_visible(state, Profile.LARGE)
     if not show_max and (current_status := speed_status(resolve_unified_speed(state))):
       source += f' / {current_status}'
@@ -520,7 +525,7 @@ class SpeedLimitWidget:
       self._render_horizon_sign(state, bounds, now)
       return
     shown, obs = resolve_unified_speed(state), state.speed_limit
-    heading = SOURCE_LABELS.get(shown.source, 'SPEED')
+    heading = limit_source_label(shown)
     x, top = bounds[0] + 12 + self.compact_shift, bounds[1] + SIGN_PADDING[self.profile][0]
     scale, text_scale = self.scale, self.text_scale
     center_x = SIGN_WIDTH / 2
@@ -700,7 +705,7 @@ class SpeedLimitWidget:
     from openpilot.starpilot.ui.onroad_state import horizon_card
     s = horizon_card(state).scale
     shown, obs = resolve_unified_speed(state), state.speed_limit
-    heading = SOURCE_LABELS.get(shown.source, 'SPEED')
+    heading = limit_source_label(shown)
     bx, by, br, bb = bounds
     cx, cy = (bx + br) / 2, (by + bb) / 2
     pending = shown.pending and not obs.automatic_adoption_pending

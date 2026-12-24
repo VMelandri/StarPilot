@@ -53,6 +53,14 @@ def inputs(radar=True):
 
 
 class TestModelLeadTrajectory(unittest.TestCase):
+  def test_absent_leads_keep_zero_acceleration_trajectory(self):
+    mpc = m.LongitudinalMpc()
+    for speed in (0., .01, 3.99, 12.345, 27.8, 55.):
+      mpc.set_cur_state(speed, 0.)
+      expected = m.integrate_lead(50., speed + 10., np.zeros_like(m.T_DIFFS))
+      for missing in (None, NS(present=False)):
+        np.testing.assert_array_equal(mpc.process_lead(missing), expected)
+
   def setUp(self):
     clock = patch.object(m, '_model_lead_clock_pair_ns', return_value=(NOW, NOW + BOOT_OFFSET))
     clock.start()
@@ -235,6 +243,32 @@ class TestModelLeadTrajectory(unittest.TestCase):
     planner.update(sm, now_ns=now, drive_id=NOW - 1_000_000_000)
     self.assertEqual(planner.curve_speed.accel_offset, 0.)
     self.assertGreater(planner.output_a_target, -.4)
+
+  def test_above_default_boost_ramps_after_coasting_and_withdraws_immediately(self):
+    sm, _ = inputs()
+    sm['radarState'].leadOne.present = sm['radarState'].leadTwo.present = False
+    sm['selfdriveState'].experimentalMode = True
+    sm['selfdriveState'].personality = 'aggressive'
+    sm['modelV2'].position.x = [0., 250.]
+    sm['modelV2'].position.t = [0., 10.]
+    planner = self.planner()
+    planner.personality_boost_scale = 2.
+
+    def step(accel):
+      sm['modelV2'].action.desiredAcceleration = accel
+      planner.update(sm, now_ns=NOW, experimental_speed_nudge=False)
+      return planner.output_a_target
+
+    coast = [step(0.) for _ in range(100)][-1]
+    self.assertGreater(coast, .29)
+    rising = [step(.001) for _ in range(40)]
+    self.assertLess(max(np.diff([coast, *rising])), .015)
+    self.assertGreater(rising[-1], .59)
+    self.assertLessEqual(step(0.), .3)
+    self.assertLess(step(.001), .315)
+    sm['carState'].brakePressed = True
+    step(.001)
+    self.assertEqual(planner.excess_personality_boost, 0.)
 
   def test_actual_planner_scales_only_the_automatic_extra_acceleration(self):
     for personality in ('standard', 'aggressive'):

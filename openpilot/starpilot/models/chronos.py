@@ -113,7 +113,7 @@ class ChronosModelState(CatalogModelState):
     if not np.isfinite(raw).all():
       raise ValueError("Chronos output not finite")
     parsed = self.parser.parse_outputs({key: raw[:, section].copy() for key, section in self.output_slices.items()})
-    if not all(np.isfinite(v).all() for v in parsed.values()):
+    if parsed and not np.isfinite(np.concatenate(tuple(parsed.values()), axis=None)).all():
       raise ValueError("Chronos parsed output not finite")
     return parsed
 
@@ -147,6 +147,9 @@ class ChronosModelState(CatalogModelState):
       self.npy[name][:] = inputs[name]
     if self.has_road_context:
       self.npy["speed_limit"][:] = inputs["speed_limit"]
+    for entry in self.personality_inputs:
+      if entry.input in inputs:
+        self.npy[entry.input][:] = inputs[entry.input]
     output = self._infer(self._camera(bufs["img"]), self._camera(bufs["big_img"]))
     if after_enqueue is not None:
       after_enqueue()

@@ -707,11 +707,11 @@ class TestOnroadAxes(unittest.TestCase):
     self.assertEqual(sidebar._cue_name(replace(state, conditional_configured=ModeChoice.CEM)), 'chill')
     self.assertEqual(sidebar._cue_name(replace(state, e2e_selected=False)), 'chill')
 
-  def test_saved_mode_owns_the_resting_moon_when_live_mode_disagrees(self):
+  def test_retired_mode_settings_cannot_override_the_resting_e2e_moon(self):
     sidebar = MiciSidebarWidgets(Mock())
     for choice, baseline, expected in ((ModeChoice.STOCK, True, 'gibbous'),
-                                       (ModeChoice.STOCK, False, 'chill'),
-                                       (ModeChoice.CEM, True, 'chill')):
+                                       (ModeChoice.STOCK, False, 'gibbous'),
+                                       (ModeChoice.CEM, True, 'gibbous')):
       self.ui.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=choice))), block=True)
       self.ui.params.put_bool('ExperimentalMode', baseline, block=True)
       self.adapter._conditional_read_ns = None
@@ -797,6 +797,7 @@ class TestOnroadAxes(unittest.TestCase):
           object.__setattr__(view, "fonts", NS(profile=profile, draw=Mock(), measure=Mock(return_value=NS(width=100, height=30)),
                                               vertical_ink=Mock(return_value=(0, 20)), horizontal_ink=Mock(return_value=(0, 100))))
           view.camera_layer = Mock()
+          view.pip_layer = None
           view.extra_overlays = None
           view.alert = Mock()
           view.torque_bar = Mock()

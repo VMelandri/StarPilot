@@ -116,6 +116,7 @@ class HondaSafetyFlags(IntFlag):
   RADARLESS = 8
   BOSCH_CANFD = 16
   BOSCH_CANFD_MVL = 64
+  NIDEC_HYBRID = 64  # Model 1 only, separate brake command and pump fields.
   ACCORD_ANGLE = 4096
   CLASSIC_LONG_AOL = 2048  # Exact marked DEBUG classic Bosch alpha owner.
   ALT_RADAR_AOL = 1024  # Exact marked DEBUG alpha owner; physical EPS/gear token.
@@ -571,7 +572,7 @@ class CAR(Platforms):
 
 
 MODIFIED_EPS_FW = {
-  CAR.HONDA_CLARITY: (b'39990-TRW,A020\x00\x00',),
+  CAR.HONDA_CLARITY: (b'39990-TRW,A020\x00\x00', b'39990,TRW,A020\x00\x00'),
   CAR.HONDA_CIVIC: (b'39990-TBA,A030\x00\x00',),
   CAR.HONDA_ACCORD: (b'39990-TVA,A150\x00\x00',),
   CAR.HONDA_CIVIC_BOSCH: (b'39990-TGG,A020\x00\x00', b'39990-TGG,A120\x00\x00'),
@@ -579,7 +580,7 @@ MODIFIED_EPS_FW = {
   CAR.HONDA_ODYSSEY: (b'39990-THR,A020\x00\x00',),
 }
 
-MANUAL_TRANS_CARS = frozenset((CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_2022))
+MANUAL_TRANS_CARS = frozenset((CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_2022, CAR.ACURA_INTEGRA))
 
 DBC = CAR.create_dbc_map()
 

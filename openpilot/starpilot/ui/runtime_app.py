@@ -177,7 +177,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     try:
       self.camera_owner = camera_owner
       self.camera_paint = True
-      def camera_layer(rect, state):
+      def camera_layer(rect, state, *, covered=False):
         road_style = state.customization["roadColors"][profile.value]
         signals = state.border_signals
         if state.customization.get("blindSpotLaneShading") and signals is not None and (signals.left_blindspot or signals.right_blindspot):
@@ -185,7 +185,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
         if profile == Profile.COMPACT:
           camera_owner.render_camera_model_layer(rect, camera_view=state.appearance.camera_view,
                                                  reverse_driver=state.reverse_driver_camera, markers=path_markers(state),
-                                                 road_style=road_style, paint=self.camera_paint)
+                                                 road_style=road_style, paint=self.camera_paint and not covered)
         else:
           camera_owner.render_camera_model_layer(rect, camera_view=state.appearance.camera_view,
                                                  reverse_driver=state.reverse_driver_camera, markers=path_markers(state),
@@ -216,6 +216,10 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
       raise
     from openpilot.starpilot.ui.home_stats_source import HomeStatsSource
     self.home_stats_source = HomeStatsSource() if profile == Profile.LARGE else None
+    self.notification_feed = None
+    if profile == Profile.LARGE:
+      from openpilot.starpilot.system.starport.projection_notifications import ProjectionNotificationFeed, ToastPainter
+      self.notification_feed, self._toast_painter = ProjectionNotificationFeed(), ToastPainter()
     self.galaxy_access = _galaxy_access_owner()
     self.bluetooth_source = BluetoothStatusSource() if profile == Profile.COMPACT else None
     self.adapter = RuntimeSnapshotAdapter(ui_state, self.galaxy_access,
@@ -229,7 +233,8 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
                                                vision_development=lambda: diagnostic_choice_enabled(os.environ, ui_state.CP))
     self.feature_owner.preap_radar.started = lambda: bool(ui_state.started)
     self.sounds_owner = SoundsOwner(ui_state.params, self._settings_preference_authority)
-    self.appearance_owner = AppearanceOwner(ui_state.params, lambda: self._settings_preference_authority() or self._favorite_authority())
+    self.appearance_owner = AppearanceOwner(ui_state.params, lambda: self._settings_preference_authority() or self._favorite_authority(),
+                                            vehicle_params=lambda: ui_state.CP)
     self.pip_owner = PiPOwner(ui_state.params, self._settings_preference_authority,
                              self.pip_renderer.frame_availability.available)
     self.appearance_page = "appearance"
@@ -551,6 +556,8 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
           target_mps=float(value) * (1 / 3.6 if metric else 0.44704)))
       actions[SET_SPEED] = FavoriteAction(SET_SPEED, "Set Speed To", available=current and not ui_state.params.get_bool("SafeMode"),
         reason="Active software cruise required; speed uses device units", token=repr((drive, current)), invoke_value=set_speed)
+    from openpilot.starpilot.ui.slc_prompt_actions import prompt_actions
+    actions.update(prompt_actions(self, ui_state, drive))
     return self._tesla_favorite_actions(actions, drive)
 
   def _poll_projection_bookmark(self, now_ns):
@@ -881,13 +888,13 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
                    bool(car.rightBlindspot) if car is not None else False,
                    left_warning, right_warning)
 
-  def _render_pip(self, rect: rl.Rectangle, state, *, submit=None) -> None:
+  def _render_pip(self, rect: rl.Rectangle, state, *, submit=None) -> bool:
     signals = getattr(self, "_pip_signals_cache", None) or self._pip_signals()
     saved = self._pip_saved
     if (saved is None or saved.enabled is not True or saved.mask is None or
         saved.invert is None or saved.on_blinker is None or saved.on_bsm is None):
       self.pip_renderer.deactivate()
-      return
+      return False
     camera_positions = {}
     for side, key in zip(("left", "right"), CAMERA_WIDGETS if self.profile == Profile.LARGE else ("pip_left", "pip_left"), strict=True):
       position = placement(state.customization, self.profile, key)
@@ -901,13 +908,20 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
         return submit("pip_left", draw)
     status = self.pip_renderer.render(rect, saved.mask, signals, enabled=True,
                                       on_blinker=saved.on_blinker, on_bsm=saved.on_bsm, invert=saved.invert,
+                                      highlight=state.customization.get("pipHighlight") is True,
                                       placements=camera_positions, submit=draw_submit)
     if status not in ("rendered", "inactive") and state.alert.size == AlertSize.NONE:
-      self.fonts.draw("ADJ SPOT CAMERA UNAVAILABLE", FontRole.MEDIUM,
-                      18 if self.profile == Profile.COMPACT else 25,
-                      18 if self.profile == Profile.COMPACT else rect.x + 30,
-                      180 if self.profile == Profile.COMPACT else rect.y + rect.height - 62,
-                      rl.Color(245, 200, 155, 255))
+      def unavailable():
+        self.fonts.draw("ADJ SPOT CAMERA UNAVAILABLE", FontRole.MEDIUM,
+                        18 if self.profile == Profile.COMPACT else 25,
+                        18 if self.profile == Profile.COMPACT else rect.x + 30,
+                        180 if self.profile == Profile.COMPACT else rect.y + rect.height - 62,
+                        rl.Color(245, 200, 155, 255))
+      if submit is not None and self.profile == Profile.COMPACT:
+        submit("pip_left", unavailable)
+      else:
+        unavailable()
+    return status == "rendered"
 
   def display_snapshot(self):
     return self.display_owner.snapshot(self.profile)
@@ -1428,6 +1442,8 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
           self.camera_owner.render_offroad(rl.Rectangle(0, 0, rect.width, rect.height))
       else:
         self.view.render(replace(snapshot, selected=Destination.NETWORK) if external else snapshot, drag_x=drag_x)
+      if mode in (ShellMode.ONROAD, ShellMode.HOME):
+        self._notification_toast(snapshot.onroad, rect, home=mode == ShellMode.HOME)
       self._pip_signals_cache = None
       if mode == ShellMode.ONROAD and self.profile == Profile.COMPACT:
         self.favorites.render(time.monotonic())
@@ -1736,7 +1752,30 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     self._navigation_claimed = False
     self._favorite_claimed = False
 
+  def _notification_toast(self, onroad: OnroadState | None, rect: rl.Rectangle, *, home=False) -> None:
+    feed = getattr(self, "notification_feed", None)
+    toast = feed.snapshot() if feed is not None else None
+    if toast is None:
+      return
+    from openpilot.starpilot.system.starport.projection_notifications import toast_visible
+    started = bool(ui_state.started)
+    if started and not home and onroad is not None and onroad.alert.size != AlertSize.NONE:
+      return
+    speed = onroad.speed_mps if onroad is not None and not home else None
+    if toast_visible(toast, time.monotonic_ns(), started=started, speed=speed):
+      width = rect.width
+      position = None
+      if onroad is not None:
+        if not home and onroad.appearance.show_developer_sidebar:
+          width -= SIDEBAR_WIDTH
+        saved = placement(onroad.customization, "large", "phone_notification")
+        position = {**saved, "x": saved["x"] + (width - 1860) / 2}
+      self._toast_painter.draw(rl, self.fonts, FontRole, toast, width, rect.height, position)
+
   def close(self) -> None:
+    if feed := getattr(self, "notification_feed", None):
+      feed.close()
+      self.notification_feed = None
     if receiver := getattr(self, "rear_fog", None):
       receiver.close()
     if self.detector_feed:

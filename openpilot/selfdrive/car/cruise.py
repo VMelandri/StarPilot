@@ -73,6 +73,7 @@ class VCruiseHelper:
     self.v_cruise_kph = V_CRUISE_UNSET
     self.v_cruise_cluster_kph = V_CRUISE_UNSET
     self.v_cruise_kph_last = 0
+    self.cluster_delta_kph = 0.
     self.pending_resume_ns = 0
     self.button_timers = {ButtonType.decelCruise: 0, ButtonType.accelCruise: 0}
     self.button_change_states = {btn: {"standstill": False, "enabled": False} for btn in self.button_timers}
@@ -94,7 +95,8 @@ class VCruiseHelper:
                       slc_enabled: bool = False, wheel_context: SlcWheelContext | None = None):
     from opendbc.car.subaru.software_cruise import selected as subaru_software_selected
     stock_software = subaru_software_selected(self.CP) or self.hyundai_software_cruise or self.tesla_set_speed
-    software_cruise = not self.CP.pcmCruise or stock_software
+    pcm_cruise = self.CP.pcmCruise
+    software_cruise = not pcm_cruise or stock_software
     self.slc_pcm = bool(slc_enabled and self.tesla_set_speed)
     self.slc_cruise_change = None
     self.slc_consumed_button = None
@@ -102,21 +104,23 @@ class VCruiseHelper:
     self.slc_wheel_tap = None
     self.v_cruise_kph_last = self.v_cruise_kph
     now_ns = monotonic_ns()
-    if not CS.cruiseState.available or now_ns - self.pending_resume_ns > 500_000_000:
+    cruise = CS.cruiseState
+    available = cruise.available
+    if not available or now_ns - self.pending_resume_ns > 500_000_000:
       self.pending_resume_ns = 0
-    if not self.CP.pcmCruise:
+    if not pcm_cruise:
       for button in CS.buttonEvents:
         self.pending_resume_ns = 0
         resume_edge = not button.pressed or self.CP.brand == 'gm' and CS.buttonEnable
-        if (not enabled and CS.cruiseState.available and resume_edge and
+        if (not enabled and available and resume_edge and
             button.type in (ButtonType.accelCruise, ButtonType.resumeCruise) and self.v_cruise_initialized):
           self.pending_resume_ns = now_ns
 
     if software_cruise or slc_enabled and self.CP.openpilotLongitudinalControl or self.slc_suppressed_buttons:
       self._update_slc_button_latches(CS, enabled, slc_pending)
 
-    if (not slc_enabled or not enabled or self.CP.pcmCruise or slc_pending is not None or
-        not CS.cruiseState.available or ButtonType.accelCruise in self.slc_suppressed_buttons):
+    if (not slc_enabled or not enabled or pcm_cruise or slc_pending is not None or
+        not available or ButtonType.accelCruise in self.slc_suppressed_buttons):
       wheel_context = None
     if wheel_context != self.slc_wheel_press:
       self.slc_wheel_press = None
@@ -125,22 +129,23 @@ class VCruiseHelper:
       if ButtonType.accelCruise in pressed and ButtonType.resumeCruise not in pressed:
         self.slc_wheel_press = wheel_context
 
-    if CS.cruiseState.available:
+    if available:
       if software_cruise:
         if stock_software and (not enabled or not self.v_cruise_initialized):
-          stock_kph = CS.cruiseState.speed * CV.MS_TO_KPH
+          stock_kph = cruise.speed * CV.MS_TO_KPH
           self.v_cruise_kph = stock_kph if 0 < stock_kph < V_CRUISE_UNSET else V_CRUISE_UNSET
         self._update_v_cruise_non_pcm(CS, enabled, is_metric)
-        self.v_cruise_cluster_kph = self.v_cruise_kph
+        self._sync_cluster_set()
         self.update_button_timers(CS, enabled)
       else:
-        self.v_cruise_kph = CS.cruiseState.speed * CV.MS_TO_KPH
-        self.v_cruise_cluster_kph = CS.cruiseState.speedCluster * CV.MS_TO_KPH
+        speed = cruise.speed
+        self.v_cruise_kph = speed * CV.MS_TO_KPH
+        self.v_cruise_cluster_kph = cruise.speedCluster * CV.MS_TO_KPH
         self._update_toyota_pcm_slc_change(CS, enabled, now_ns)
-        if CS.cruiseState.speed == 0:
+        if speed == 0:
           self.v_cruise_kph = V_CRUISE_UNSET
           self.v_cruise_cluster_kph = V_CRUISE_UNSET
-        elif CS.cruiseState.speed == -1:
+        elif speed == -1:
           self.v_cruise_kph = -1
           self.v_cruise_cluster_kph = -1
     else:
@@ -245,6 +250,11 @@ class VCruiseHelper:
     if changed and button_type == ButtonType.accelCruise and not long_press and self.button_timers[button_type] > 0:
       self.slc_wheel_tap = self.slc_wheel_press
 
+  def _sync_cluster_set(self):
+    self.v_cruise_cluster_kph = self.v_cruise_kph
+    if self.cluster_delta_kph and V_CRUISE_MIN <= self.v_cruise_kph < V_CRUISE_MAX:
+      self.v_cruise_cluster_kph = min(V_CRUISE_MAX, self.v_cruise_kph + self.cluster_delta_kph)
+
   def adjust_v_cruise(self, button_type, CS, is_metric: bool, *, long_press: bool = False) -> bool:
     """Apply the normal software cruise step without synthesizing button events."""
     from opendbc.car.subaru.software_cruise import selected as subaru_software_selected
@@ -257,13 +267,17 @@ class VCruiseHelper:
     previous_kph = self.v_cruise_kph
     interval = self.intervals.held if long_press else self.intervals.short
     v_cruise_delta = v_cruise_delta * interval
-    display_speed = round(self.v_cruise_kph if is_metric else self.v_cruise_kph * CV.KPH_TO_MPH)
+    selected = self.v_cruise_kph + self.cluster_delta_kph
+    display_speed = round(selected if is_metric else selected * CV.KPH_TO_MPH)
     if interval % 5 == 0 and display_speed % interval != 0:
       # partial interval
-      self.v_cruise_kph = CRUISE_NEAREST_FUNC[button_type](display_speed / interval) * interval * (1. if is_metric else CV.MPH_TO_KPH)
+      step = CRUISE_NEAREST_FUNC[button_type](display_speed / interval) * interval
+      self.v_cruise_kph = step * (1. if is_metric else CV.MPH_TO_KPH) - self.cluster_delta_kph
     else:
       self.v_cruise_kph += v_cruise_delta * CRUISE_INTERVAL_SIGN[button_type]
     stop = self.slc_stop_kph
+    if stop is not None:
+      stop -= self.cluster_delta_kph
     if stop is not None and min(previous_kph, self.v_cruise_kph) < stop < max(previous_kph, self.v_cruise_kph):
       self.v_cruise_kph = stop
 
@@ -272,12 +286,11 @@ class VCruiseHelper:
       self.v_cruise_kph = max(self.v_cruise_kph, CS.vEgo * CV.MS_TO_KPH)
 
     self.v_cruise_kph = np.clip(round(self.v_cruise_kph, 1), V_CRUISE_MIN, V_CRUISE_MAX)
-    self.v_cruise_cluster_kph = self.v_cruise_kph
+    self._sync_cluster_set()
     if 0 < previous_kph < V_CRUISE_UNSET and self.v_cruise_kph != previous_kph:
       button = "accel" if button_type == ButtonType.accelCruise else "decel"
       self.slc_cruise_change = (float(previous_kph / 3.6), float(self.v_cruise_kph / 3.6), button, long_press)
 
-    self.v_cruise_cluster_kph = self.v_cruise_kph
     return self.v_cruise_kph != previous_kph
 
   def update_button_timers(self, CS, enabled):
@@ -295,6 +308,7 @@ class VCruiseHelper:
   def apply_slc_target(self, target_mps: float, is_metric: bool) -> None:
     """Set the software cruise ceiling for engagement or a qualified driver request."""
     # Match ordinary button precision so stepping away and back restores this target.
+    self.cluster_delta_kph = 0.
     self.v_cruise_kph = slc_target_kph(target_mps, is_metric)
     self.v_cruise_cluster_kph = self.v_cruise_kph
 
@@ -316,7 +330,7 @@ class VCruiseHelper:
     self.pending_resume_ns = 0
     if resume and self.v_cruise_initialized and not (self.slc_pcm and slc_target_mps is not None):
       self.v_cruise_kph = self.v_cruise_kph_last
-      self.v_cruise_cluster_kph = self.v_cruise_kph
+      self._sync_cluster_set()
       return False
     elif slc_target_mps is not None:
       self.apply_slc_target(slc_target_mps, is_metric)
@@ -327,5 +341,13 @@ class VCruiseHelper:
         floor = max(V_CRUISE_MIN, math.ceil(self.CP.minEnableSpeed * CV.MS_TO_KPH))
       self.v_cruise_kph = int(round(np.clip(CS.vEgo * CV.MS_TO_KPH, floor, V_CRUISE_MAX)))
 
-    self.v_cruise_cluster_kph = self.v_cruise_kph
+      self.cluster_delta_kph = 0.
+      if (self.CP.carFingerprint == 'GENESIS_GV70_ELECTRIFIED_1ST_GEN' and self.CP.openpilotLongitudinalControl and
+          CS.vEgo * CV.MS_TO_KPH >= floor and CS.vEgoCluster > CS.vEgo):
+        # Keep the physical SET in wheel-speed coordinates. Step the displayed SET in cluster coordinates.
+        delta = (CS.vEgoCluster - CS.vEgo) * CV.MS_TO_KPH
+        if 0. < delta <= 3.:
+          self.v_cruise_kph = min(round(CS.vEgo * CV.MS_TO_KPH, 1), V_CRUISE_MAX)
+          self.cluster_delta_kph = round(delta, 1)
+    self._sync_cluster_set()
     return False

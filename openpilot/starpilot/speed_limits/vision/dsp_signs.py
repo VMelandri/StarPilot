@@ -115,6 +115,10 @@ class FrameNetworkCache:
     self.results = {}
     self.image = None
 
+  @property
+  def outputs(self):
+    return self.network.outputs
+
   def setInput(self, image):
     self.image = image
 
@@ -126,6 +130,14 @@ class FrameNetworkCache:
       self.network.setInput(self.image)
       self.results[key] = self.network.forward(requested)
     return self.results[key]
+
+
+def _row_center(row):
+  # Glyphs are appended in ascending vertical order.
+  middle = len(row) // 2
+  if len(row) % 2:
+    return row[middle][1]
+  return (row[middle - 1][1] + row[middle][1]) / 2
 
 
 class SelectiveSignals:
@@ -226,9 +238,16 @@ class SelectiveSignals:
       self._joint._frame_classifier_crops = self._speed_cpu._frame_classifier_crops = {}
       self._joint._frame_regulatory_shapes = self._speed_cpu._frame_regulatory_shapes = {}
       self._joint._frame_detector_regions = self._speed_cpu._frame_detector_regions = {}
+    # Share detector and face results across every pass on this frame.
+    adapters = (self._joint._dsp_joint, self._joint._dsp_face)
+    workers = tuple(adapter.worker for adapter in adapters)
     try:
+      for adapter, worker in zip(adapters, workers, strict=True):
+        adapter.worker = FrameNetworkCache(worker)
       return self._infer_all(image, on_stop_ready, coexistence=coexistence)
     finally:
+      for adapter, worker in zip(adapters, workers, strict=True):
+        adapter.worker = worker
       self._frame_facts = None
       if cache_crops:
         self._joint._frame_classifier_crops = self._speed_cpu._frame_classifier_crops = None
@@ -257,12 +276,7 @@ class SelectiveSignals:
       result, _, _ = self._infer_speed(image, read_coexistence)
       return result, stops
 
-    face = self._joint._speed_face_filter
-    verifier_face = self._speed_cpu._speed_face_filter
-    sites = ((self._joint.net, 'net'), (self._speed_cpu, 'net'), (face, 'net'), (verifier_face, 'net'))
-    original = [(obj, key, getattr(obj, key)) for obj, key in sites]
     original_reader = self._joint.classifier_net
-    caches = {}
     readings = []
     stack_proposals = ()
     detector_proposals = ()
@@ -274,8 +288,6 @@ class SelectiveSignals:
     bounded_read = False
     pan_boxes = pan96.frame_boxes(self._pan, image)
     try:
-      for obj, name, network in original:
-        setattr(obj, name, caches.setdefault(network, FrameNetworkCache(network)))
       for index, reader in enumerate(contest):
         self._joint.classifier_net = self._speed_cpu.classifier_net = reader
         result, panel, from_pan = self._infer_speed(image, read_coexistence and not bounded_read, pan_boxes)
@@ -327,8 +339,6 @@ class SelectiveSignals:
               return None, stops
     finally:
       self._joint.classifier_net = self._speed_cpu.classifier_net = original_reader
-      for obj, name, network in original:
-        setattr(obj, name, network)
     values = {value.speed_limit_mph for value in readings}
     if readings and getattr(self, '_verify_stack_conflicts', False) and readings[0].confidence >= CHANGE_SINGLE_READ_MIN_CONFIDENCE:
       upper, lower_only = self._confirm_upper_value(image, readings[0], self._last_advisories, stack_proposals, contest, verified_pan)
@@ -486,7 +496,7 @@ class SelectiveSignals:
     ]
     lines = []
     for glyph in sorted(glyphs, key=lambda item: item[1]):
-      row = next((items for items in lines if abs(glyph[1] - np.median([g[1] for g in items])) < 8), None)
+      row = next((items for items in lines if abs(glyph[1] - _row_center(items)) < 8), None)
       if row is None:
         lines.append([glyph])
       else:
@@ -498,26 +508,23 @@ class SelectiveSignals:
     if len(lines) not in (2, 3):
       return False
     upper, middle = lines[:2]
-    y_top, y_middle = (np.median([g[1] for g in row]) for row in (upper, middle))
+    y_top, y_middle = (_row_center(row) for row in (upper, middle))
     if not (7 <= y_top <= 24 and 28 <= y_middle <= 49 and y_middle - y_top >= 18) or not all(
       3 <= len(row) <= 6 and max(g[3] for g in row) <= 24 for row in (upper, middle)
     ):
       return False
-    return len(lines) == 2 or (1 <= len(lines[2]) <= 3 and np.median([g[1] for g in lines[2]]) >= 60 and max(g[3] for g in lines[2]) >= 25)
+    return len(lines) == 2 or (1 <= len(lines[2]) <= 3 and _row_center(lines[2]) >= 60 and max(g[3] for g in lines[2]) >= 25)
 
   def _has_non_speed_layout(self, crop):
     lines = self._panel_ink_rows(crop)
     if len(lines) < 2:
       return False
 
-    def center(row):
-      return np.median([glyph[1] for glyph in row])
-
-    large_digits = [row for row in lines if center(row) >= 59 and 1 <= len(row) <= 3 and max(glyph[3] for glyph in row) >= 25]
+    large_digits = [row for row in lines if _row_center(row) >= 59 and 1 <= len(row) <= 3 and max(glyph[3] for glyph in row) >= 25]
     if large_digits:
       return False
     words = [row for row in lines if len(row) >= 3 and max(glyph[3] for glyph in row) <= 22]
-    return any(center(row) <= 45 for row in words) and any(center(row) >= 49 for row in words)
+    return any(_row_center(row) <= 45 for row in words) and any(_row_center(row) >= 49 for row in words)
 
   def _has_route_separator(self, crop):
     height, width = crop.shape[:2]
@@ -742,7 +749,8 @@ class SelectiveSignals:
     gray = cv2.cvtColor(window, cv2.COLOR_BGR2GRAY)
     enlarged = cv2.resize(gray, (0, 0), fx=2, fy=2, interpolation=cv2.INTER_LINEAR)
     blurred = cv2.GaussianBlur(enlarged, (3, 3), 0)
-    scale = float(np.percentile(blurred, 95.0) - np.percentile(blurred, 5.0))
+    low, high = np.percentile(blurred, (5., 95.))
+    scale = float(high - low)
     if scale < 14:
       return box
     edges = cv2.Canny(blurred, max(6.0, 0.15 * scale), max(18.0, 0.42 * scale))
