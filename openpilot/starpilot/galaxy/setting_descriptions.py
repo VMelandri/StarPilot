@@ -439,7 +439,7 @@ def description(row):
   if base is None:
     return row.reason
   if row.key in ('RecordAudio', 'RecordFront') and row.reason:
-    return f"{row.reason} {base}"
+    return f"{base} {row.reason}"
   suffix = INITIALIZATION.get(row.key, '')
   if row.key == 'steering_delay':
     suffix = row.reason.strip()
