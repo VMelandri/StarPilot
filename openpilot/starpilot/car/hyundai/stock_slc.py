@@ -25,11 +25,15 @@ button_crc = mk_crc8_fun(CRC8J1850, init_crc=0x97, xor_out=0x97)
 
 
 class Adjustment:
+  step_ns = STEP_NS
+  adjustment_ns = ADJUSTMENT_NS
+
   def __init__(self, *, retry_missed_step=False):
     self.retry_missed_step = retry_missed_step
     self.retried = False
     self.identity = None
     self.last_action = 0
+    self.deadline = 0
     self.map_resume_until = 0
     self.expected = 0
     self.previous = 0
@@ -53,6 +57,10 @@ class Adjustment:
         self.identity = None
         return None
       self.identity = identity
+      self.deadline = action + self.adjustment_ns
+      # At 21–22 frames per step, 50 km/h takes over ten seconds even without retries.
+      if self.retry_missed_step:
+        self.deadline = action + max(self.adjustment_ns, min(15_000_000_000, abs(target - speed) * 300_000_000))
       self.expected = speed
       self.previous = speed
       self.awaiting = False
@@ -60,7 +68,7 @@ class Adjustment:
     elif self.identity != identity:
       self.identity = None
       return None
-    if now > self.last_action + ADJUSTMENT_NS or speed not in (self.expected, self.previous):
+    if now > self.deadline or speed not in (self.expected, self.previous):
       self.identity = None
       return None
     expired = self.awaiting and now > self.sent_at + ACK_NS
@@ -79,7 +87,7 @@ class Adjustment:
     if not retry:
       self.awaiting = False
       self.previous = speed
-    if not send_window or now - self.sent_at < STEP_NS:
+    if not send_window or now - self.sent_at < self.step_ns:
       return None
     # A wheel counter batched with SCC can be about to roll over before SET reaches Panda.
     # Prefer a separate wheel sample, but bound the wait when both 50 Hz streams stay aligned.
@@ -146,8 +154,14 @@ class Adjustment:
           limit.hasPending or not limit.hasAccepted):
         self.identity = None
       self.map_resume_until = 0
+    # The dash can confirm a map limit before SCC acknowledges the last press.
+    # Only transfer an existing automatic transaction, and pin the new dash episode.
+    handoff = (self.retry_missed_step and self.identity is not None and limit is not None and
+               limit.acceptedSource == Source.MAP and limit.source == Source.DASHBOARD and
+               not wheel_action and limit.acceptedMonoTime == self.last_action and
+               limit.hasAccepted and limit.hasCeiling and not limit.hasPending and not limit.driverOverrideActive)
     if (limit is not None and limit.hasAcceptedAdjustedLimit and limit.hasPresentationAdjustedLimit and not limit.acceptedIsPreview and
-        not limit.upcomingBoundaryId and limit.acceptedSource == limit.source and str(limit.source) != Source.ONLINE and
+        not limit.upcomingBoundaryId and (limit.acceptedSource == limit.source or handoff) and str(limit.source) != Source.ONLINE and
         (str(limit.source) != Source.VISION or 0 < limit.sourceObservedMonoTime <= now <= limit.sourceValidUntilMonoTime) and
         abs(limit.acceptedAdjustedLimit - limit.presentationAdjustedLimit) <= 0.02 and
         abs(limit.acceptedSpeedLimit - limit.speedLimit) <= 0.02 and
@@ -158,7 +172,13 @@ class Adjustment:
           max(speed, target) * unit <= V_CRUISE_MAX * CV.KPH_TO_MS):
         identity = (str(limit.sessionId), int(limit.acceptedMonoTime), str(limit.source), int(limit.sourceEpisode),
                     str(limit.sourceProducerSessionId), card.slc_source_floor_ns, state.is_metric, target)
-        if self.retry_missed_step and limit.source == Source.MAP:
+        if handoff:
+          prior = (str(limit.sessionId), int(limit.acceptedMonoTime), str(Source.MAP), 0, '',
+                   card.slc_source_floor_ns, state.is_metric, target, limit.acceptedSpeedLimit, limit.acceptedAdjustedLimit)
+          identity += (limit.acceptedSpeedLimit, limit.acceptedAdjustedLimit)
+          if self.identity == prior:
+            self.identity = identity
+        elif self.retry_missed_step and limit.source == Source.MAP:
           identity += (limit.acceptedSpeedLimit, limit.acceptedAdjustedLimit)
     send_window = now - button_ns <= BUTTON_SEND_AGE_NS
     if self.retry_missed_step:
@@ -181,6 +201,9 @@ def configure(card):
       read_saved(card.params, 'SafeMode', 8) not in ((None, True), (b'0', True))):
     return None
   card.CP.safetyConfigs[owner].safetyParam |= STOCK_SLC_MARKER
+  if card.CP.carFingerprint == CAR.HYUNDAI_I30_2026:
+    from openpilot.starpilot.car.hyundai.i30_stock_slc import I30Adjustment
+    return I30Adjustment()
   return Adjustment(retry_missed_step=(card.CP.carFingerprint == CAR.HYUNDAI_IONIQ_5 and
                                       card.CP.alternativeExperience == 0 and
                                       card.CP.safetyConfigs[owner].safetyParam == 0x1811))

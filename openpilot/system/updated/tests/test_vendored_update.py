@@ -162,6 +162,14 @@ class TestVendoredUpdate(unittest.TestCase):
     self.updated.handle_agnos_update.assert_not_called()
     self.assertFalse(self.updater.params.values["UpdateAvailable"])
 
+  def test_reboot_requires_the_staged_branch_and_commit(self):
+    for branch, commit, expected in ((BRANCH, self.initial_commit, "complete"), ("other", self.initial_commit, "error"),
+                                     (BRANCH, "1" * 40, "error")):
+      self.updater.params.put("UpdaterFastState", {"stage": "rebooting", "restartCommit": commit,
+                                                   "operation": {"state": "complete", "target": branch}})
+      self.updated.recover_fast_state(self.updater.params)
+      self.assertEqual(self.updater.params.get("UpdaterFastState")["stage"], expected)
+
   def test_emergency_fetch_restores_official_origin_in_finalized_tree(self):
     from openpilot.starpilot.software.update_sources import GITHUB
 
@@ -815,6 +823,32 @@ class TestVendoredUpdate(unittest.TestCase):
       final = self.finalized / obj.relative_to(self.merged)
       self.assertEqual(obj.stat().st_ino, final.stat().st_ino)
     self.assertFalse(any(command[:2] == ['git', 'gc'] for command in self.commands))
+
+  def test_zerog_conflict_stops_background_staging_and_rechecks_before_activation(self):
+    compat = self.updated.zerog_compat
+    root = self.root / "zerog"
+    root.mkdir()
+    honda = "opendbc_repo/opendbc/safety/modes/honda.h"
+    for name, text in ((compat.API, '{"Source":1}'), (compat.BRAND, 'DISPLAY_VERSION = "7.1.6"'), (honda, "changed code")):
+      (self.source / name).parent.mkdir(parents=True, exist_ok=True)
+      (self.source / name).write_text(text)
+    target = self.commit_source("Update Honda")
+    item = {"id": "honda", "name": "Honda module", "kind": "Source", "base": self.initial_commit, "source": "example",
+            "enabled": True, "files": [{"path": honda}]}
+    state = root / "state.json"
+    with patch.object(compat, "ROOT", root):
+      state.write_text(json.dumps({"installed": [item], "active": {}, "sources": []}))
+      with self.assertRaisesRegex(ValueError, "Honda module is incompatible"):
+        self.updater.fetch_update(background=True)
+      self.assertEqual(self.git(self.merged, "rev-parse", "HEAD"), self.initial_commit)
+      self.assertFalse((self.finalized / ".overlay_consistent").exists())
+      self.updated.handle_agnos_update.assert_not_called()
+      self.assertEqual(json.loads((root / "blocked.json").read_text())["target"], target)
+      state.unlink()
+      self.assertTrue(self.updater.fetch_update(background=True))
+      state.write_text(json.dumps({"installed": [item], "active": {}, "sources": []}))
+      with self.assertRaisesRegex(ValueError, "Honda module is incompatible"):
+        self.updated.validate_update_revision(str(self.finalized), "HEAD", BRANCH)
 
   def test_invalid_manifest_rejected_before_checkout(self):
     self.manifest["schema_version"] = 999

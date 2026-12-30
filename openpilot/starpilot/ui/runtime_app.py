@@ -78,6 +78,8 @@ from openpilot.starpilot.ui.network_panel import NetworkPanelBridge
 from openpilot.starpilot.ui.slc_action_dispatch import SlcActionDispatcher
 from openpilot.starpilot.ui.onroad_state import AlertSize, BorderSignals, OnroadRequest, OnroadState, SlcUiRequest, is_personality_notice
 from openpilot.starpilot.ui.onroad_favorites import OnroadFavorites
+from openpilot.starpilot.audio.navigation_chime import PromptPublisher
+from openpilot.starpilot.navigation.nav_log import PromptLog
 from openpilot.starpilot.ui.onroad_dm import DriverMonitorLayer
 from openpilot.starpilot.favorites.owner import FavoritesOwner
 from openpilot.starpilot.controllers.cruise_action import CruiseActionPublisher, ui_authority as cruise_action_authority
@@ -98,7 +100,7 @@ from openpilot.starpilot.ui.shell import ShellInput, ShellMode, ShellRequest, Sh
 from openpilot.starpilot.ui.software_state import DownloadLabel, SoftwareAction, SoftwareRequest
 from openpilot.starpilot.ui.toggles_state import Personality, ToggleKey, ToggleRequest
 from openpilot.system.ui.lib.application import gui_app
-from openpilot.system.ui.widgets.list_view import button_item, text_item, toggle_item
+from openpilot.system.ui.widgets.list_view import button_item, toggle_item
 from openpilot.starpilot.ui.compact_settings_page import StarCompactSettings as StarCompactSettings
 from openpilot.starpilot.ui.runtime_shell_page import StarShellPage as StarShellPage
 
@@ -249,7 +251,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     self.drive_state = DriveStateControl(DriveStateOwner(ui_state.params, starpilot_storage_root() / "drive-state"),
                                          PhysicalSource(ui_state.sm))
     self.system_power_action: Callable[[int], None] | None = None
-    self.power_owner = PowerOwner(ui_state.params, self._settings_preference_authority)
+    self.power_owner = PowerOwner(ui_state.params, self._settings_preference_authority, vehicle_params=lambda: ui_state.CP)
     self._power_request_epoch = 0
     self._pip_request_epoch = 0
     self._lane_change_request_epoch = 0
@@ -330,6 +332,8 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     self._favorite_claimed = False
     self._projection_bookmarks = None
     self._projection_slc = None
+    self._signal_chime = PromptPublisher()
+    self._prompt_log = PromptLog()
     if getattr(ui_state, 'replay_clock', None) is None:
       try:
         self._projection_bookmarks = BookmarkReceiver()
@@ -1445,7 +1449,11 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
       if mode in (ShellMode.ONROAD, ShellMode.HOME):
         self._notification_toast(snapshot.onroad, rect, home=mode == ShellMode.HOME)
       self._pip_signals_cache = None
-      if mode == ShellMode.ONROAD and self.profile == Profile.COMPACT:
+      prompt = snapshot.onroad.signal_prompt if mode == ShellMode.ONROAD else None
+      if getattr(ui_state, 'replay_clock', None) is None and ui_state.started:
+        self._signal_chime.update(prompt, snapshot.onroad.observed_ns)
+        self._prompt_log.update(prompt)
+      if mode == ShellMode.ONROAD and self.profile == Profile.COMPACT and prompt is None:
         self.favorites.render(time.monotonic())
     network = (mode == ShellMode.SETTINGS and self.profile == Profile.LARGE and snapshot.selected == Destination.NETWORK and
                snapshot.settings.destination(Destination.NETWORK).available and self.network_layer is not None)
@@ -1679,6 +1687,10 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     self._navigation_claimed = False
     self._onroad_claimed = False
     if mode == ShellMode.ONROAD:
+      if snapshot.onroad.signal_prompt is not None:
+        self.input.cancel()
+        self._onroad_claimed = True
+        return
       self._update_favorites(snapshot.onroad, now)
       if self.favorites.is_open or self.favorites.claims_corner(x, y):
         self._favorite_claimed = self.favorites.press(x, y, now)
@@ -1852,8 +1864,6 @@ class StarMainLayout(MainLayout):
     from openpilot.starpilot.ui.replay_settings import open_replay
     device_scroller.add_widget(button_item("Replay", "OPEN", callback=lambda: open_replay(self.star)))
     device_scroller._items.insert(1, device_scroller._items.pop())
-    toggle_items = self._large_panels[Destination.TOGGLES]._scroller._items
-    toggle_items.insert(2, text_item("Safe Mode", "N/A"))
     from openpilot.common.hardware import HARDWARE
     if cooling_available():
       self._add_aggressive_cooling(self._large_panels[Destination.DEVICE])

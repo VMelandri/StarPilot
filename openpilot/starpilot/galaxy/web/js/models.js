@@ -104,7 +104,7 @@ export class ModelStatusFeed {
 
 
 const TAB_KEY = "galaxy.modelManager.libraryTab"
-const TABS = new Set(["both", "gpu", "comma"])
+const TABS = new Set(["both", "gpu", "comma", "nav"])
 
 function readTab() {
   try {
@@ -146,6 +146,7 @@ function isChestnut(model) {
 function matchesHardware(model, tab, big = "chestnut") {
   if (tab === "gpu") return big === "jetson" ? !!model?.jetson : isChestnut(model)
   if (tab === "comma") return model?.requiresGpu === false
+  if (tab === "nav") return model?.requiresGpu === true && model?.navAware === true
   return true
 }
 
@@ -163,7 +164,7 @@ export function jetsonStatus(model) {
   const where = model?.jetson?.where
   if (where === "jetson") return "Built on the Jetson"
   if (where === "comma") return "Already on the comma"
-  return "The Jetson downloads it if it doesn't have it"
+  return "Downloads when you pick it"
 }
 
 const JETSON_BUILD = new Set(["patch", "parse", "convert", "compile", "build"])
@@ -179,6 +180,7 @@ export function jetsonProgress(detail) {
     : code === "downloading" ? "Downloading"
     : code === "download" ? "Jetson downloading"
     : code === "download_stalled" ? "Download stalled"
+    : code === "offline" ? "Waiting for internet"
     : code === "downloaded_waiting_host" ? "Waiting for Jetson"
     : code === "waiting_for_host" ? "Waiting for Jetson"
     : code === "upload" ? "Sending to Jetson"
@@ -578,7 +580,9 @@ export function matchesSearch(model, query) {
 
 const modelBytes = model => bytes(model?.fileSizeBytes) || bytes(model?.declaredSizeBytes || model?.artifactSize) || 0
 export const MODEL_SORTS = Object.freeze({
-  release_date: (a, b) => (Date.parse(b.released) || 0) - (Date.parse(a.released) || 0),
+  release_date: (a, b) => (b.requiresGpu === true && b.navAware === true) - (a.requiresGpu === true && a.navAware === true) ||
+    (b.navRecommended === true) - (a.navRecommended === true) ||
+    (Date.parse(b.released) || 0) - (Date.parse(a.released) || 0),
   alphabetical: () => 0,
   size: (a, b) => modelBytes(b) - modelBytes(a),
 })
@@ -614,7 +618,7 @@ export const ModelsPage = {
   },
   data() {
     return {
-      showAllModels: false, polarisAbout: false, loading: true, error: "", message: "", trackingProgress: false, busy: "", selectionUncertain: true, disposed: false,
+      showAllModels: false, polarisAbout: false, navAbout: null, zerogAbout: null, loading: true, error: "", message: "", trackingProgress: false, busy: "", selectionUncertain: true, disposed: false,
       sortMode: "release_date", userFilter: "all", communityFilter: "all", tab: readTab(), bigView: readBigView(), pairableFilter: false, search: "", failureDismissed: false,
       models: [], currentModel: "", activeSmallModel: "", activeBigModel: "", capabilities: {},
       summary: { installed: 0, missing: 0, total: 0 }, status: { isOnroad: true },
@@ -654,6 +658,10 @@ export const ModelsPage = {
       const id = this.pendingChoice?.action === "select-big" ? this.pendingChoice.value : this.activeBigModel
       return id ? (this.models.find(m => m.value === id)?.label || id) : this.bigNoneLabel
     },
+    bigRecommended() {
+      const id = this.pendingChoice?.action === "select-big" ? this.pendingChoice.value : this.activeBigModel
+      return this.models.find(m => m.value === id)?.navRecommended === true
+    },
     // Active Big drives whenever its hardware is there; otherwise Active Small does.
     bigDrives() {
       const big = this.pendingChoice?.action === "select-big" ? this.pendingChoice.value : this.activeBigModel
@@ -670,8 +678,10 @@ export const ModelsPage = {
     libraryTab() { return TABS.has(this.tab) ? this.tab : "both" },
     tabs() {
       const gpu = this.models.filter(m => m.requiresGpu === true).length
+      const nav = this.models.filter(m => m.requiresGpu === true && m.navAware === true).length
       return [{ id: "comma", long: "On the comma", short: "Comma", count: this.models.length - gpu },
         { id: "gpu", long: "Needs GPU or Jetlink", short: "GPU", count: gpu },
+        ...(nav || this.tab === "nav" ? [{ id: "nav", long: "Big · Navigation Aware", short: "Nav", count: nav }] : []),
         { id: "both", long: "All", short: "All", count: this.models.length }]
     },
     bigTab() { return BIG_VIEWS.has(this.bigView) ? this.bigView : this.status.bigTarget === "jetlink" ? "jetson" : "chestnut" },
@@ -731,7 +741,7 @@ export const ModelsPage = {
       return place ? `Cancel · ${place}` : "Cancel download"
     },
     gpuNote() {
-      if (this.status.jetlinkBig === true) return "Jetlink runs Active Big on its host, which downloads the model itself. A model chosen in the Jetlink app shows here once the comma connects."
+      if (this.status.jetlinkBig === true) return "Jetlink runs Active Big on its host. For a USB computer the comma downloads the model you pick too, over Wi-Fi or mobile data, parked or driving. A model chosen in the Jetlink app shows here once the comma connects."
       return this.status.gpuAvailable ? "" : "An external GPU is not detected. Active Small is used; your Big selection is saved for later."
     },
     jetlinkOpen() { return !!this.status.jetlink && this.status.jetlink.mode !== "off" },
@@ -907,6 +917,12 @@ export const ModelsPage = {
       const series = typeof model?.series === "string" ? model.series.trim().toLowerCase() : ""
       return series === "polaris" || series === "polaris series" || ["spz_polaris_r3a", "spz_polaris_r3b"].includes(model?.value)
     },
+    zerogWarning(model) {
+      return `This model is provided by the ZeroG package “${model.zerog}” and may be unsafe.`
+    },
+    isNavAware(model) {
+      return model?.navAware === true
+    },
     isChronos(model) {
       return ["chronos", "chronos-1-1"].includes(model?.value)
     },
@@ -1046,6 +1062,7 @@ export const ModelsPage = {
                 <div class="gx-model-summary-item__main">
                   <span class="gx-model-summary-item__meta">Active driving model</span>
                   <strong class="gx-model-summary-item__value">{{ drivingLabel }}</strong>
+                  <span v-if="bigDrives && bigRecommended" class="gx-pill gx-nav-recommended"><i class="bi bi-star-fill" aria-hidden="true"></i> Recommended</span>
                 </div>
                 <span v-if="drivingStatus" class="gx-pill gx-pill--dot" :class="'gx-pill--' + drivingStatus.tone">{{ drivingStatus.label }}</span>
                 <button v-if="activeBigModel && bigDrives" type="button" class="gx-btn gx-btn--tonal" :disabled="selectionUncertain || !actionAvailable('select-big')" aria-label="Clear Active Big model" title="Clear Active Big (use Active Small)" @click="runAction('select-big')">Clear Big</button>
@@ -1054,6 +1071,7 @@ export const ModelsPage = {
                 <div class="gx-model-summary-item__main">
                   <span class="gx-model-summary-item__meta">{{ bigDrives ? 'Backup (Active Small)' : 'Active Big' }}</span>
                   <strong class="gx-model-summary-item__value">{{ bigDrives ? activeSmallLabel : activeBigLabel }}</strong>
+                  <span v-if="!bigDrives && bigRecommended" class="gx-pill gx-nav-recommended"><i class="bi bi-star-fill" aria-hidden="true"></i> Recommended</span>
                 </div>
                 <button v-if="activeBigModel && !bigDrives" type="button" class="gx-btn gx-btn--tonal" :disabled="selectionUncertain || !actionAvailable('select-big')" aria-label="Clear Active Big model" title="Clear Active Big (use Active Small)" @click="runAction('select-big')">Clear Big</button>
               </div>
@@ -1131,6 +1149,7 @@ export const ModelsPage = {
                   <option value="off">Off</option>
                   <option value="usb" :disabled="!status.jetlink.supported || status.jetlink.chestnut">USB computer</option>
                   <option value="ios" :disabled="!status.jetlink.supported || status.jetlink.chestnut">iPhone / iPad</option>
+                  <option v-if="status.jetlink.mode === 'wifi'" value="wifi" disabled>Wi-Fi (set over SSH)</option>
                 </GalaxySelect>
               </div>
               <p class="gx-note" role="status"><span class="gx-pill">{{ status.jetlink.state }}</span><span v-if="status.jetlink.model && !status.jetlink.active"> · selected: {{ status.jetlink.model }}</span></p>
@@ -1192,7 +1211,7 @@ export const ModelsPage = {
 
           <div v-if="!sorted.length" class="gx-empty">No models match these filters. <button type="button" class="gx-btn gx-btn--tonal" @click="clearFilters">Show all models</button></div>
           <ul v-else class="gx-model-list gx-list" aria-label="Models">
-            <li class="gx-model-item gx-list-row" :class="{'gx-model-item--pair': driveMode === 'pair' && !m.jetsonOnly, 'gx-model-card--polaris': isPolaris(m), 'gx-model-card--chronos': isChronos(m), 'gx-model-card--selected': rowState(m) === 'active'}" v-for="m in visibleModels" :key="m.value">
+            <li class="gx-model-item gx-list-row" :class="{'gx-model-item--pair': driveMode === 'pair' && !m.jetsonOnly, 'gx-model-card--polaris': isPolaris(m), 'gx-model-card--chronos': isChronos(m), 'gx-model-card--nav': isNavAware(m), 'gx-model-card--selected': rowState(m) === 'active'}" v-for="m in visibleModels" :key="m.value">
               <template v-if="driveMode === 'pair' && !m.jetsonOnly">
                 <div class="gx-model-item__row gx-model-item__row--pair">
                   <div class="gx-model-item__ver">
@@ -1201,8 +1220,9 @@ export const ModelsPage = {
                   <div class="gx-model-item__main">
                     <div class="gx-model-item__title">
                       <strong v-if="isPolaris(m)" :title="m.value"><span class="gx-model-card__title">{{ polarisTitleParts(m)[0] }}</span><span>{{ polarisTitleParts(m)[1] }}</span></strong>
-                      <strong v-else :title="m.value" :class="{'gx-model-card__title': isChronos(m)}">{{ m.label || m.value }}</strong>
+                      <strong v-else :title="m.value" :class="{'gx-model-card__title': isChronos(m) || isNavAware(m)}">{{ m.label || m.value }}</strong>
                       <button v-if="isPolaris(m)" type="button" class="gx-icon-btn gx-model-about" aria-label="About Polaris models" title="About Polaris models" @click="polarisAbout = true"><i class="bi bi-question-circle" aria-hidden="true"></i></button>
+                      <button v-if="m.zerog" type="button" class="gx-pill gx-pill--warn gx-model-unsafe" :title="zerogWarning(m)" @click="zerogAbout = m"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> ZeroG</button>
                     </div>
                     <div class="gx-model-item__meta">
                       <span class="gx-model-item__hw" :class="{'gx-model-item__hw--gpu': m.requiresGpu && !m.jetson, 'gx-model-item__hw--jetson': !!m.jetson}" :title="hardwareTag(m).title || null"><i aria-hidden="true" class="bi" :class="hardwareIcon(m)"></i> {{ hardwareText(m) }}</span>
@@ -1215,6 +1235,8 @@ export const ModelsPage = {
                       <span v-else class="gx-pill">Single-model only</span>
                       <span v-if="isPolaris(m)" class="gx-pill gx-polaris-badge"><span class="gx-polaris-badge__star" aria-hidden="true">✦</span> StarPilot Custom</span>
                       <span v-if="isChronos(m)" class="gx-pill gx-chronos-badge"><span class="gx-polaris-badge__star" aria-hidden="true">✦</span> Chubbs Custom</span>
+                      <span v-if="isNavAware(m)" class="gx-pill gx-nav-badge"><i class="bi bi-sign-turn-right" aria-hidden="true"></i> Navigation Aware<button type="button" class="gx-nav-info" aria-label="About navigation aware models" title="About navigation aware models" @click="navAbout = m"><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
+                      <span v-if="m.navRecommended === true" class="gx-pill gx-nav-recommended"><i class="bi bi-star-fill" aria-hidden="true"></i> Recommended</span>
                     </div>
                   </div>
                   <div class="gx-model-item__date">{{ releasedText(m.released) }}</div>
@@ -1291,10 +1313,13 @@ export const ModelsPage = {
                 <div class="gx-model-item__main">
                   <div class="gx-model-item__title">
                     <strong v-if="isPolaris(m)" :title="m.value"><span class="gx-model-card__title">{{ polarisTitleParts(m)[0] }}</span><span>{{ polarisTitleParts(m)[1] }}</span></strong>
-                    <strong v-else :title="m.value" :class="{'gx-model-card__title': isChronos(m)}">{{ m.label || m.value }}</strong>
+                    <strong v-else :title="m.value" :class="{'gx-model-card__title': isChronos(m) || isNavAware(m)}">{{ m.label || m.value }}</strong>
                     <span v-if="isPolaris(m)" class="gx-pill gx-polaris-badge"><span class="gx-polaris-badge__star" aria-hidden="true">✦</span> StarPilot Custom</span>
                     <button v-if="isPolaris(m)" type="button" class="gx-icon-btn gx-model-about" aria-label="About Polaris models" title="About Polaris models" @click="polarisAbout = true"><i class="bi bi-question-circle" aria-hidden="true"></i></button>
+                    <button v-if="m.zerog" type="button" class="gx-pill gx-pill--warn gx-model-unsafe" :title="zerogWarning(m)" @click="zerogAbout = m"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> ZeroG</button>
                     <span v-if="isChronos(m)" class="gx-pill gx-chronos-badge"><span class="gx-polaris-badge__star" aria-hidden="true">✦</span> Chubbs Custom</span>
+                      <span v-if="isNavAware(m)" class="gx-pill gx-nav-badge"><i class="bi bi-sign-turn-right" aria-hidden="true"></i> Navigation Aware<button type="button" class="gx-nav-info" aria-label="About navigation aware models" title="About navigation aware models" @click="navAbout = m"><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
+                      <span v-if="m.navRecommended === true" class="gx-pill gx-nav-recommended"><i class="bi bi-star-fill" aria-hidden="true"></i> Recommended</span>
                     <span v-if="pairableFilter && isPairable(m)" class="gx-model-tag gx-model-tag--pair gx-pill" title="An eGPU variant is published, so this model can be part of a model pair"><i aria-hidden="true" class="bi bi-bezier2"></i> Pairable</span>
                   </div>
                   <div class="gx-model-item__meta">
@@ -1349,6 +1374,17 @@ export const ModelsPage = {
 
       </template>
 
+      <GxDialog v-if="zerogAbout" labelledby="gx-zerog-about-title" @close="zerogAbout = null">
+        <div class="gx-nav-about__head"><h3 id="gx-zerog-about-title">{{ zerogAbout.label || zerogAbout.value }}</h3><button type="button" class="gx-icon-btn" aria-label="Close" @click="zerogAbout = null"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div>
+        <p>{{ zerogWarning(zerogAbout) }}</p>
+      </GxDialog>
+      <GxDialog v-if="navAbout" labelledby="gx-nav-about-title" @close="navAbout = null">
+        <div class="gx-nav-about__head"><h3 id="gx-nav-about-title">{{ navAbout.label || navAbout.value }}</h3><button type="button" class="gx-icon-btn" aria-label="Close" @click="navAbout = null"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div>
+        <p v-if="navAbout.navInfo">{{ navAbout.navInfo }}</p>
+        <p>Navigation aware models take a map of your route and the next turn as extra inputs, so they can plan turns, exits and stops ahead of time instead of only reacting to the road they see.</p>
+        <p>They need Experimental Navigation turned on, a downloaded map and an active route. Without a route they drive like a normal big model.</p>
+        <p>They're experimental and run on Chestnut. Stay alert and ready to take over.</p>
+      </GxDialog>
       <GxDialog v-if="polarisAbout" labelledby="gx-polaris-about-title" @close="polarisAbout = false">
         <h3 id="gx-polaris-about-title">About Polaris models</h3>
         <p>Polaris models aren't made or endorsed by comma. They're community fine-tunes of comma's driving models.</p>

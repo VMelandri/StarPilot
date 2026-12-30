@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { ModelStatusFeed, ModelManagerFeed, ModelsPage, modelActionAllowed, fitsModelProfile, formatRate, formatEta, describeProgress, hardwareText, hardwareIcon, jetsonStatus, jetsonButtonText, jetsonProgress } from "../web/js/models.js"
+import { ModelStatusFeed, ModelManagerFeed, ModelsPage, MODEL_SORTS, modelActionAllowed, fitsModelProfile, formatRate, formatEta, describeProgress, hardwareText, hardwareIcon, jetsonStatus, jetsonButtonText, jetsonProgress } from "../web/js/models.js"
 
 assert.equal((ModelsPage.template.match(/v-for="note in metaNotes\(m\)"/g) || []).length, 2)
 assert.doesNotMatch(ModelsPage.template, />Community Favorite<|>Upstream Master</)
@@ -308,6 +308,27 @@ assert.equal(ModelsPage.computed.libraryTab.call({ tab: 'bogus' }), 'both')
 const tabsFor = models => ModelsPage.computed.tabs.call({ models }).map(tab => [tab.id, tab.count])
 assert.deepEqual(tabsFor([{ requiresGpu: false }, { requiresGpu: false }, { requiresGpu: true }]), [['comma', 2], ['gpu', 1], ['both', 3]])
 assert.deepEqual(tabsFor([]), [['comma', 0], ['gpu', 0], ['both', 0]])
+assert.deepEqual(tabsFor([{ requiresGpu: true, navAware: true }, { requiresGpu: true }, { requiresGpu: false }]), [['comma', 1], ['gpu', 2], ['nav', 1], ['both', 3]])
+{
+  const nav = { value: "n16-nav", requiresGpu: true, navAware: true, released: "2026-10-15" }
+  const newer = { value: "newer", requiresGpu: true, released: "2026-12-01" }
+  const small = { value: "small", requiresGpu: false, navAware: true, released: "2026-01-01" }
+  const list = [newer, small, nav].sort(MODEL_SORTS.release_date)
+  assert.deepEqual(list.map(m => m.value), ["n16-nav", "newer", "small"])
+  assert.equal(ModelsPage.methods.isNavAware(nav), true)
+  assert.equal(ModelsPage.methods.isNavAware(newer), false)
+  assert.match(ModelsPage.template, /gx-model-card--nav.*isNavAware\(m\)/)
+  const best = { value: "n16t", requiresGpu: true, navAware: true, navRecommended: true, released: "2026-12-01" }
+  assert.deepEqual([nav, best].sort(MODEL_SORTS.release_date).map(m => m.value), ["n16t", "n16-nav"])
+  assert.equal((ModelsPage.template.match(/v-if="m\.navRecommended === true" class="gx-pill gx-nav-recommended"/g) || []).length, 2)
+  const picked = { models: [nav, best], activeBigModel: "n16t", pendingChoice: null }
+  assert.equal(ModelsPage.computed.bigRecommended.call(picked), true)
+  assert.equal(ModelsPage.computed.bigRecommended.call({ ...picked, pendingChoice: { action: "select-big", value: "n16-nav" } }), false)
+  assert.equal(ModelsPage.computed.bigRecommended.call({ ...picked, activeBigModel: "" }), false)
+  assert.equal((ModelsPage.template.match(/v-if="isNavAware\(m\)" class="gx-pill gx-nav-badge"/g) || []).length, 2)
+  assert.equal((ModelsPage.template.match(/v-if="m\.zerog" type="button" class="gx-pill gx-pill--warn gx-model-unsafe"/g) || []).length, 2)
+  assert.match(ModelsPage.methods.zerogWarning({ zerog: "Example" }), /“Example”/)
+}
 const view = { models: [{ value: 'a', label: 'A', requiresGpu: false }, { value: 'b', label: 'B', requiresGpu: true }], libraryTab: 'gpu', userFilter: 'all', communityFilter: 'all', sortMode: 'alphabetical' }
 assert.deepEqual(ModelsPage.computed.sorted.call(view).map(m => m.value), ['b'])
 assert.deepEqual(ModelsPage.computed.sorted.call({ ...view, libraryTab: 'comma' }).map(m => m.value), ['a'])
@@ -334,6 +355,9 @@ assert.deepEqual(jetsonProgress({ code: 'upload', frac: 0.25, args: { got_mb: 19
 assert.deepEqual(jetsonProgress({ code: 'downloading', frac: 0.5, args: { got_mb: 383, total_mb: 766 } }), { percent: 50, label: 'Downloading · 50%', title: '383 of 766 MB' })
 assert.deepEqual(jetsonProgress({ code: 'build', frac: 0.4, msg: 'about 2 min left' }), { percent: 40, label: 'Building · about 2 min left', title: 'about 2 min left' })
 assert.equal(jetsonProgress({ code: 'engine_ready', frac: 1 }), null)
+assert.equal(jetsonProgress({ code: 'offline', frac: 0.5, msg: 'waiting for internet' }).label, 'Waiting for internet · 50%')
+// Wi-Fi is set over SSH only: Galaxy shows it when it is on, and never offers it
+assert.match(ModelsPage.template, /<option v-if="status\.jetlink\.mode === 'wifi'" value="wifi" disabled>/)
 assert.equal(jetsonProgress(null), null)
 const moving = { status: { jetlinkBig: true, jetlink: { progressDetail: { code: 'upload', frac: 0.1 } } }, activeBigModel: 'jetlink:1' }
 assert.equal(ModelsPage.methods.jetsonMoving.call(moving, { value: 'jetlink:1', jetson: jet }).label, 'Sending to Jetson · 10%')

@@ -24,7 +24,13 @@ def test_all_expanded_description_keys_have_a_purpose_before_timing_or_warning()
     row = FeatureRow(key, 'Test action', 'On', reason=reason)
     text = purpose(row)
     assert text, key
-    first = description(row).split('.')[0].lower()
+    rendered = description(row)
+    if key in ("RecordAudio", "RecordFront"):
+      # Recording restrictions take priority. Unlocked rows have no warning.
+      assert rendered == f"{row.reason} {text}"
+      rendered = description(replace(row, available=True, reason=""))
+      assert rendered == text
+    first = rendered.split('.')[0].lower()
     assert not first.startswith(('saved', 'warning', 'requires', 'applies')), key
     assert not any(word in first for word in ('next drive', 'migration', 'does not', 'restart')), key
     assert row.reason == reason  # Presentation does not mutate the canonical owner.

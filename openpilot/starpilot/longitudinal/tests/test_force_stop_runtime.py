@@ -91,6 +91,25 @@ class ForceStopRuntimeTests(ForceStopRuntimeFixture):
           self.assertIsNotNone(result.model_sign_accel)
           self.assertFalse(result.should_stop)
 
+  def test_v40_offset_preserves_experimental_model_handoff(self):
+    from unittest.mock import patch
+
+    self.cp.carFingerprint = 'VOLVO_V40'
+    self.cp.openpilotLongitudinalControl = True
+    for offset in (-4, 0, 4):
+      self.params.put('ForceStopDistanceOffset', offset, block=True)
+      self.owner = EnhancedStopRuntime(self.params)
+      self.sample(Frame(0))
+      with patch.object(self.owner.policy, 'step', wraps=self.owner.policy.step) as step:
+        for tick, experimental in enumerate((False, True), 1):
+          sm = Frame(tick)
+          sm['selfdriveState'].experimentalMode = experimental
+          self.sample(sm)
+          frame, tune, applied = step.call_args.args
+          self.assertEqual(frame.follow_model_stop, experimental)
+          self.assertEqual(applied, offset)
+          self.assertFalse(tune.distance_control or tune.distance_handoff)
+
   def test_launch_trough_cannot_acquire_a_new_waypoint(self):
     from unittest.mock import patch
 
@@ -226,6 +245,28 @@ class ForceStopRuntimeTests(ForceStopRuntimeFixture):
         else:
           sm.valid['modelV2'] = False
         self.assertFalse(self.sample(sm).manual_hold)
+
+  def test_palisade_finishes_only_a_committed_no_lead_light_stop(self):
+    from dataclasses import replace
+    from openpilot.starpilot.longitudinal.enhanced_stop_runtime import _palisade_stop_tail
+
+    model = Frame(40, horizon=.8)['modelV2']
+    model.action.desiredAcceleration = -.4
+    model.velocity.x = [.8 - i * .05 for i in range(16)] + [0.] * 17
+    frame = stop_frame(40, speed_mps=.8, acceleration_mps2=-.4, follow_model_stop=True)
+    plan = StopPlan(forcing=True, episode_ns=BASE)
+    policy = self.owner.policy
+    policy.from_light = True
+    self.assertTrue(_palisade_stop_tail(model, frame, plan, policy))
+    for change in (dict(lead_present=True), dict(secondary_lead=True), dict(tracking_lead=True), dict(sign=True),
+                   dict(speed_mps=1.), dict(pedal_override=True), dict(resume_requested=True), dict(acceleration_mps2=.1),
+                   dict(standstill=True), dict(follow_model_stop=False), dict(blinker=True), dict(driving_in_curve=True)):
+      self.assertFalse(_palisade_stop_tail(model, replace(frame, **change), plan, policy))
+    for change in (dict(forcing=False), dict(episode_ns=frame.model_ns), dict(tracked_distance_m=1.)):
+      self.assertFalse(_palisade_stop_tail(model, frame, replace(plan, **change), policy))
+    for tail in (.5, float('nan')):
+      model.velocity.x = [.8] * 16 + [tail] * 17
+      self.assertFalse(_palisade_stop_tail(model, frame, plan, policy))
 
   def test_unconfirmed_stationary_forecast_tail_keeps_preview_tracking(self):
     from unittest.mock import patch

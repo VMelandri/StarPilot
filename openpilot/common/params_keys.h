@@ -233,6 +233,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LongitudinalDeveloperPreferences", {PERSISTENT, JSON, ""}},
     {"TurnAssist", {PERSISTENT, BOOL, "1"}},
     {"AutomaticTurnInitiation", {PERSISTENT, BOOL, "0"}},
+    {"NavAutoDrive", {PERSISTENT, BOOL, "0"}},
+    {"NavHeadDisplay", {PERSISTENT, BOOL, "0"}},
+    {"NavModelInputs", {PERSISTENT, BOOL, "0"}},
+    {"NavModelTurnCommand", {PERSISTENT, BOOL, "1"}},
     {"HighwaySmoothingDefaultApplied", {PERSISTENT, BOOL}},
     {"HighwaySmoothingZeroDefaultApplied", {PERSISTENT, BOOL}},
     {"HighwaySmoothingLevel", {PERSISTENT, FLOAT, "10.0"}},
@@ -464,5 +468,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"JetlinkModel", {PERSISTENT, JSON}},
     {"JetlinkSpec", {PERSISTENT | DONT_LOG, JSON}},
     {"JetlinkProgress", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
+    {"JetlinkFetch", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
     {"Version", {PERSISTENT, STRING}},
 };
